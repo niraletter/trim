@@ -1,0 +1,146 @@
+name: Build Release Binaries
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  linux-appimage:
+    name: Linux AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            qt6-base-dev qt6-declarative-dev qt6-multimedia-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-templates \
+            qml6-module-qtquick-window qml6-module-qtmultimedia \
+            libgl1-mesa-dev libfuse2 file desktop-file-utils
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build -j"$(nproc)"
+          DESTDIR="$PWD/AppDir" cmake --install build
+
+      - name: Cache linuxdeploy tools
+        id: cache-linuxdeploy
+        uses: actions/cache@v4
+        with:
+          path: .linuxdeploy
+          key: linuxdeploy-x86_64-v1
+
+      - name: Package AppImage
+        run: |
+          mkdir -p .linuxdeploy
+          if [ ! -x .linuxdeploy/linuxdeploy-x86_64.AppImage ]; then
+            curl -fsSL -o .linuxdeploy/linuxdeploy-x86_64.AppImage \
+              https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+            curl -fsSL -o .linuxdeploy/linuxdeploy-plugin-qt-x86_64.AppImage \
+              https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+            chmod +x .linuxdeploy/*.AppImage
+          fi
+          export QMAKE=/usr/lib/qt6/bin/qmake
+          export QML_SOURCES_PATHS="$PWD/src"
+          export EXTRA_QT_MODULES="multimedia;multimediaquick;quickcontrols2;quickcontrols2material;quickcontrols2materialstyleimpl;dbus"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          .linuxdeploy/linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --desktop-file AppDir/usr/share/applications/trim.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/trim.svg \
+            --plugin qt \
+            --output appimage
+          mv Trim-*.AppImage Trim-linux-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Trim-linux-x86_64-AppImage
+          path: Trim-linux-x86_64.AppImage
+
+  linux-fedora:
+    name: Fedora Binary (x86_64)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+            git gcc-c++ cmake ninja-build \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel tar gzip
+
+      - uses: actions/checkout@v4
+
+      - name: Build and package
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build build -j"$(nproc)"
+          DESTDIR="$PWD/stage" cmake --install build
+          tar -czf trim-fedora-x86_64.tar.gz -C stage .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trim-fedora-x86_64
+          path: trim-fedora-x86_64.tar.gz
+
+  windows:
+    name: Windows Portable (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.2"
+          modules: qtmultimedia
+          cache: true
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --target trim -- /m
+
+      - name: Deploy Qt runtime and package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/trim | Out-Null
+          Copy-Item build/Release/trim.exe dist/trim/
+          Copy-Item LICENSE dist/trim/
+          Copy-Item README.md dist/trim/
+          windeployqt --release --qmldir src --no-translations --no-opengl-sw --no-system-d3d-compiler --no-compiler-runtime dist/trim/trim.exe
+          Compress-Archive -Path dist/trim/* -DestinationPath trim-windows-x86_64.zip -CompressionLevel Optimal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trim-windows-x86_64
+          path: trim-windows-x86_64.zip
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-appimage, linux-fedora, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
