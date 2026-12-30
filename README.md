@@ -1,6 +1,6 @@
 # Trim
 
-A dead simple video editor for Linux and Windows.
+A dead simple video editor (fork of omacut) for Linux and Windows.
 
 Open a video, trim either end, split it into clips, remove unwanted parts, combine multiple videos in any order, preview your edit, and export to MP4. Built with **Qt Quick (QML)** and **ffmpeg**.
 
